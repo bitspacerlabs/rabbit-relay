@@ -50,6 +50,9 @@ export default function Layout({ children }: LayoutProps<'/'>) {
         >
           {children}
         </RootProvider>
+        <footer className="border-t border-fd-foreground/10 px-4 py-6 text-center text-xs text-fd-muted-foreground">
+          This site uses privacy-friendly analytics to understand page views.
+        </footer>
         {umamiScriptUrl && umamiWebsiteId ? (
           <Script
             defer
