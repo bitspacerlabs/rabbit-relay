@@ -224,7 +224,15 @@ await sub.consume({
 
 ## Error handling
 
-For production consumers, prefer retry + DLQ.
+For production consumers, prefer retry + DLQ. For a safe opt-in preset that does not change 1.x defaults, use `profile: "strict"` with a configured `deadLetter` (see `/docs/failure-decision-table`):
+
+```ts
+await sub.consume({ profile: "strict" });
+```
+
+`profile: "strict"` expands to bounded retry (3 attempts, then dead-letter), dead-letter for parse failures, schema-invalid messages, and unmatched events. It fails fast if no dead-letter destination is configured. Explicit options override the profile, and `parseFailure` can be set independently of `onError`.
+
+Or configure the same behavior explicitly:
 
 ```ts
 await sub.consume({

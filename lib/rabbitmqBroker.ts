@@ -436,6 +436,14 @@ export class RabbitMQBroker {
           emitLifecycle: (eventName, event) =>
             this.lifecycle.emit(eventName, event),
           shutdownTimeoutMs: this.shutdownTimeoutMs,
+          deadLetterConfigured: Boolean(
+            cfg.deadLetter ||
+              (cfg.queueArgs as Record<string, unknown> | undefined)?.[
+                "x-dead-letter-exchange"
+              ] ||
+              (cfg.amqp?.queue?.arguments as Record<string, unknown> | undefined)
+                ?.["x-dead-letter-exchange"]
+          ),
         })
       : null;
 

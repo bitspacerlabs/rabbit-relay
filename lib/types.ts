@@ -274,7 +274,34 @@ export type UnmatchedMessagePolicy =
   | "dead-letter"
   | ((ctx: UnmatchedMessageContext) => Promise<void>);
 
+export interface ParseFailureContext {
+  id: string | number;
+  error: Error;
+  queue: string;
+  ack(): Promise<void>;
+  nack(requeue: boolean): Promise<void>;
+}
+
+export type ParseFailurePolicy =
+  | "ack"
+  | "requeue"
+  | "dead-letter"
+  | ((ctx: ParseFailureContext) => Promise<void>);
+
+/** Opt-in consumer reliability profile. Does not change 1.x defaults. */
+export type ConsumeProfile = "strict";
+
 export interface ConsumeOptions {
+  /**
+   * Opt-in reliability profile (Experimental).
+   *
+   * `"strict"` expands to bounded retry + dead-letter for handler errors,
+   * dead-letter for parse/schema/unmatched messages, and requires a
+   * configured dead-letter destination. Individual options override it.
+   * Default: unset (legacy 1.x behavior preserved).
+   */
+  profile?: ConsumeProfile;
+
   /** Max unacked messages this consumer can hold. Also default concurrency. */
   prefetch?: number;
 
@@ -293,9 +320,17 @@ export interface ConsumeOptions {
   /**
    * What to do when a message fails schema validation.
    *
-   * Default: same as `onError`, or `"dead-letter"` if neither is set.
+   * Default: same as `onError` (which defaults to `"ack"`).
    */
   invalidMessage?: InvalidMessagePolicy;
+
+  /**
+   * What to do when a message body cannot be parsed as JSON (Experimental).
+   *
+   * Default: same as `onError` (backward-compatible). Set explicitly to
+   * handle malformed messages independently from transient handler failures.
+   */
+  parseFailure?: ParseFailurePolicy;
 
   /**
    * What to do when no handler matches the event name.

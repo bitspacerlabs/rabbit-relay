@@ -10,6 +10,8 @@ import {
   ErrorAction,
   InvalidMessageContext,
   InvalidMessagePolicy,
+  ParseFailureContext,
+  ParseFailurePolicy,
   RetryBackoff,
   RetryThenAction,
   TopologyMode,
@@ -50,6 +52,8 @@ export function createConsumer(params: {
   middlewares: ConsumeMiddleware[];
   emitLifecycle: LifecycleEmit;
   shutdownTimeoutMs: number;
+  /** Whether a dead-letter exchange/queue is configured for this queue. */
+  deadLetterConfigured?: boolean;
 }) {
   const {
     peerName,
@@ -60,6 +64,7 @@ export function createConsumer(params: {
     middlewares,
     emitLifecycle,
     shutdownTimeoutMs,
+    deadLetterConfigured = false,
   } = params;
 
   let consumerTag: string | undefined;
@@ -78,7 +83,9 @@ export function createConsumer(params: {
 
   let dedupe: Dedupe | undefined;
   let invalidMessagePolicy: InvalidMessagePolicy | undefined;
+  let parseFailurePolicy: ParseFailurePolicy | undefined;
   let unmatchedMessagePolicy: "ack" | "requeue" | "dead-letter" | ((ctx: any) => Promise<void>) | undefined;
+  let strictProfileActive = false;
 
   const pendingMessages: ConsumeMessage[] = [];
   let activeHandlers = 0;
@@ -463,17 +470,52 @@ export function createConsumer(params: {
     ch.ack(msg);
   }
 
-  function ackOrNackParseFailure(ch: Channel, msg: ConsumeMessage) {
-    if (onError === "requeue") {
+  async function applyParseFailurePolicy(
+    ch: Channel,
+    msg: ConsumeMessage,
+    error: Error
+  ): Promise<void> {
+    // Legacy default: parse failures followed onError. An explicit
+    // parseFailure policy makes malformed messages independent of handler errors.
+    const policy: ParseFailurePolicy | "retry" = parseFailurePolicy ?? onError;
+
+    if (typeof policy === "function") {
+      const ctx: ParseFailureContext = {
+        id: msg.fields.deliveryTag,
+        error,
+        queue: queueName,
+        ack: async () => {
+          try { ch.ack(msg); } catch { /* channel may be closed */ }
+        },
+        nack: async (requeue: boolean) => {
+          try { ch.nack(msg, false, requeue); } catch { /* channel may be closed */ }
+        },
+      };
+      await policy(ctx);
+      return;
+    }
+
+    if (policy === "requeue") {
       ch.nack(msg, false, true);
       return;
     }
 
-    if (onError === "dead-letter" || onError === "retry") {
+    if (policy === "dead-letter" || policy === "retry") {
+      if (parseFailurePolicy === "dead-letter") {
+        await emitLifecycle("message.dead-lettered", {
+          peerName,
+          queue: queueName,
+          exchange: msg.fields.exchange,
+          routingKey: msg.fields.routingKey,
+          eventName: "unknown",
+          reason: error,
+        });
+      }
       ch.nack(msg, false, false);
       return;
     }
 
+    // "ack" is either legacy onError="ack" or an explicit intentional ignore.
     ch.ack(msg);
   }
 
@@ -696,7 +738,7 @@ export function createConsumer(params: {
       console.error(`[peer=${peerName}, queue=${queueName}] Invalid message payload:`, err);
 
       try {
-        ackOrNackParseFailure(ch, msg);
+        await applyParseFailurePolicy(ch, msg, err instanceof Error ? err : new Error(String(err)));
       } catch (e) {
         console.error(`[peer=${peerName}, queue=${queueName}] Ack/Nack failed after parse failure:`, e);
       }
@@ -898,10 +940,33 @@ export function createConsumer(params: {
     getChannel: () => Promise<Channel>,
     opts?: ConsumeOptions
   ) {
-    consumeOptions = opts;
+    const profile = opts?.profile;
+    if (profile != null && profile !== "strict") {
+      throw new Error(`[broker] unknown consume profile '${String(profile)}'`);
+    }
+    strictProfileActive = profile === "strict";
 
-    prefetchCount = opts?.prefetch ?? opts?.concurrency ?? 1;
-    concurrency = opts?.concurrency ?? prefetchCount;
+    // Strict is an opt-in preset, not a changed 1.x default. Explicit options
+    // always win; retry fills in strict bounds without replacing partial opts.
+    const effectiveOpts: ConsumeOptions | undefined = strictProfileActive
+      ? {
+          ...opts,
+          onError: opts?.onError ?? "retry",
+          invalidMessage: opts?.invalidMessage ?? "dead-letter",
+          parseFailure: opts?.parseFailure ?? "dead-letter",
+          unmatchedMessage: opts?.unmatchedMessage ?? "dead-letter",
+          retry: {
+            attempts: 3,
+            then: "dead-letter",
+            ...(opts?.retry ?? {}),
+          },
+        }
+      : opts;
+
+    consumeOptions = effectiveOpts;
+
+    prefetchCount = effectiveOpts?.prefetch ?? effectiveOpts?.concurrency ?? 1;
+    concurrency = effectiveOpts?.concurrency ?? prefetchCount;
 
     if (concurrency <= 0) {
       throw new Error("[broker] consume concurrency must be greater than 0");
@@ -918,12 +983,13 @@ export function createConsumer(params: {
       );
     }
 
-    onError = opts?.onError ?? (opts?.requeueOnError ? "requeue" : "ack");
+    onError =
+      effectiveOpts?.onError ?? (effectiveOpts?.requeueOnError ? "requeue" : "ack");
 
-    retryAttempts = opts?.retry?.attempts ?? 0;
-    retryDelayMs = opts?.retry?.delayMs;
-    retryBackoff = opts?.retry?.backoff;
-    retryThen = opts?.retry?.then ?? "dead-letter";
+    retryAttempts = effectiveOpts?.retry?.attempts ?? 0;
+    retryDelayMs = effectiveOpts?.retry?.delayMs;
+    retryBackoff = effectiveOpts?.retry?.backoff;
+    retryThen = effectiveOpts?.retry?.then ?? "dead-letter";
 
     if (onError === "retry" && retryAttempts <= 0) {
       throw new Error(
@@ -956,9 +1022,32 @@ export function createConsumer(params: {
       );
     }
 
-    dedupe = resolveDedupe(opts);
-    invalidMessagePolicy = opts?.invalidMessage;
-    unmatchedMessagePolicy = opts?.unmatchedMessage;
+    dedupe = resolveDedupe(effectiveOpts);
+    invalidMessagePolicy = effectiveOpts?.invalidMessage;
+    parseFailurePolicy = effectiveOpts?.parseFailure;
+    unmatchedMessagePolicy = effectiveOpts?.unmatchedMessage;
+
+    if (strictProfileActive) {
+      const effectiveParse = parseFailurePolicy ?? onError;
+      const effectiveInvalid = invalidMessagePolicy ?? onError;
+      const effectiveUnmatched = unmatchedMessagePolicy ?? "ack";
+      const needsDeadLetter =
+        onError === "dead-letter" ||
+        (onError === "retry" && retryThen === "dead-letter") ||
+        effectiveInvalid === "dead-letter" ||
+        effectiveParse === "dead-letter" ||
+        effectiveParse === "retry" ||
+        effectiveUnmatched === "dead-letter";
+
+      if (needsDeadLetter && !deadLetterConfigured) {
+        throw new Error(
+          `[broker] consume profile='strict' on queue '${queueName}' dead-letters failed messages, ` +
+            `but no dead-letter destination is configured. Configure deadLetter on the exchange ` +
+            `(or x-dead-letter-exchange in queueArgs) so nack(requeue=false) routes to a DLQ ` +
+            `instead of discarding messages, or choose explicit ack/requeue policies.`
+        );
+      }
+    }
 
     stopping = false;
 
@@ -1049,6 +1138,7 @@ export function createConsumer(params: {
       concurrency,
       activeHandlers,
       pendingMessages: pendingMessages.length,
+      ...(strictProfileActive ? { profile: "strict" as const } : {}),
       onError,
       retry:
         onError === "retry"

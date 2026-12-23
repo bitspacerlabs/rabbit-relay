@@ -151,6 +151,16 @@ This avoids infinite immediate redelivery loops and keeps retry metadata explici
 
 ## Recommended production pattern
 
+For an opt-in safe mode that dead-letters handler, parse, schema, and unmatched failures with bounded retries, use [`profile: "strict"`](/docs/failure-decision-table):
+
+```ts
+await sub.consume({ profile: "strict" });
+```
+
+Strict mode requires a configured dead-letter destination so `NACK requeue=false` does not discard messages. Existing 1.x defaults are unchanged.
+
+Or configure the same behavior explicitly:
+
 ```ts
 const sub = await broker
   .queue("orders.q")

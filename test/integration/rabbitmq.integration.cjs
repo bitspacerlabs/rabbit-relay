@@ -2263,6 +2263,129 @@ test("unmatchedMessage dead-letter routes unknown events to DLQ (explicit opt-in
   }
 });
 
+test("strict profile dead-letters malformed JSON and unknown events (opt-in)", { timeout: timeoutMs }, async () => {
+  const id = unique("strict-parse-unmatched");
+  const eventName = `${id}.known`;
+  const otherEvent = `${id}.unknown`;
+  const makeKnown = event(eventName, "v1").of();
+  const makeUnknown = event(otherEvent, "v1").of();
+  const broker = new RabbitMQBroker(`${id}.broker`);
+  const received = [];
+  const deadLetterReasons = [];
+
+  broker.on("message.dead-lettered", (ev) => {
+    deadLetterReasons.push(ev.reason);
+  });
+
+  try {
+    const relay = await broker
+      .queue(`${id}.q`)
+      .exchange(`${id}.ex`, {
+        exchangeType: "topic",
+        routingKey: `${id}.*`,
+        publisherConfirms: true,
+        deadLetter: {
+          exchange: `${id}.dlx`,
+          queue: `${id}.dlq`,
+          routingKey: `${id}.dead`,
+          autoDeclare: true,
+        },
+      });
+
+    relay.handle(eventName, async (_dt, ev) => { received.push(ev.data.v); });
+    await relay.consume({ prefetch: 1, concurrency: 1, profile: "strict" });
+
+    await relay.withChannel((ch) => {
+      ch.publish(`${id}.ex`, `${id}.malformed`, Buffer.from("not json"), {});
+    });
+    await relay.produce(makeUnknown({ v: 99 }));
+
+    await waitFor(
+      () => broker.withChannel(async (ch) => (await ch.checkQueue(`${id}.dlq`)).messageCount === 2),
+      "strict profile did not dead-letter malformed and unknown messages"
+    );
+
+    assert.equal(deadLetterReasons.length, 2);
+    assert.ok(deadLetterReasons.some((r) => r === "no handler matched"));
+    assert.ok(deadLetterReasons.some((r) => r instanceof Error));
+
+    // consumer still works for valid events
+    await relay.produce(makeKnown({ v: 1 }));
+    await waitFor(() => received.length === 1, "known event not processed under strict profile");
+    assert.deepEqual(received, [1]);
+  } finally {
+    await broker.close();
+  }
+});
+
+test("strict profile uses bounded retries before dead-lettering", { timeout: timeoutMs }, async () => {
+  const id = unique("strict-retry");
+  const eventName = `${id}.event`;
+  const makeEvent = event(eventName, "v1").of();
+  const broker = new RabbitMQBroker(`${id}.broker`);
+  let attempts = 0;
+
+  try {
+    const relay = await broker
+      .queue(`${id}.q`)
+      .exchange(`${id}.ex`, {
+        exchangeType: "topic",
+        routingKey: eventName,
+        publisherConfirms: true,
+        deadLetter: {
+          exchange: `${id}.dlx`,
+          queue: `${id}.dlq`,
+          routingKey: `${id}.dead`,
+          autoDeclare: true,
+        },
+      });
+
+    relay.handle(eventName, async () => {
+      attempts++;
+      throw new Error("always fails");
+    });
+    await relay.consume({
+      prefetch: 1,
+      concurrency: 1,
+      profile: "strict",
+      retry: { attempts: 2 },
+    });
+
+    await relay.produce(makeEvent({ v: 1 }));
+    await waitFor(
+      () => broker.withChannel(async (ch) => (await ch.checkQueue(`${id}.dlq`)).messageCount === 1),
+      "strict profile did not dead-letter after bounded retries"
+    );
+
+    assert.equal(attempts, 3);
+  } finally {
+    await broker.close();
+  }
+});
+
+test("strict profile fails fast when no dead-letter destination is configured", { timeout: timeoutMs }, async () => {
+  const id = unique("strict-no-dlq");
+  const eventName = `${id}.event`;
+  const broker = new RabbitMQBroker(`${id}.broker`);
+
+  try {
+    const relay = await broker
+      .queue(`${id}.q`)
+      .exchange(`${id}.ex`, {
+        exchangeType: "topic",
+        routingKey: eventName,
+        publisherConfirms: true,
+      });
+
+    await assert.rejects(
+      () => relay.consume({ profile: "strict" }),
+      /no dead-letter destination is configured/
+    );
+  } finally {
+    await broker.close();
+  }
+});
+
 test("reconnect callback failure does not prevent other callbacks from running", { timeout: timeoutMs }, async () => {
   const id = unique("reconnect-err");
   const eventName = `${id}.event`;

@@ -19,6 +19,7 @@
     "---Reliability---",
     "publisher-confirms",
     "error-handling",
+    "failure-decision-table",
     "retry-dlq",
     "exponential-backoff",
     "ttl-dedupe",
