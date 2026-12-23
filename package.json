@@ -21,7 +21,8 @@
     "docs/api",
     "docs/maintenance",
     "docs/guide/quickstart.md",
-    "docs/guide/configuration.md"
+    "docs/guide/configuration.md",
+    "docs/guide/failure-decision-table.md"
   ],
   "publishConfig": {
     "access": "public"

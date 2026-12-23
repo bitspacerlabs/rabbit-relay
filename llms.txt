@@ -20,6 +20,7 @@ Package: `@bitspacerlabs/rabbit-relay`
 - [EventEnvelope API](https://bitspacerlabs.github.io/rabbit-relay/docs/api/event-envelope): Message contract and metadata
 - [Typed events](https://bitspacerlabs.github.io/rabbit-relay/docs/typed-events): Event factories and type-safe consumers
 - [Error handling](https://bitspacerlabs.github.io/rabbit-relay/docs/error-handling): ACK, NACK, requeue, retry, and dead-letter behavior
+- [Failure decision table](https://bitspacerlabs.github.io/rabbit-relay/docs/failure-decision-table): Legacy defaults vs opt-in `profile: "strict"` and `parseFailure`
 - [Topology modes](https://bitspacerlabs.github.io/rabbit-relay/docs/topology-modes): Assert, passive, and plan-only modes
 
 ## Reliability and operations
@@ -45,7 +46,7 @@ Package: `@bitspacerlabs/rabbit-relay`
 - Use `EventEnvelope<T>` maps for typed consumers.
 - For publish-only producers that don't consume, use `broker.exchange(name, config)` to declare just the exchange (no queue, binding, or consumer); reserve `.queue(...).exchange(...)` for code that consumes or binds a queue.
 - In production examples, set `prefetch` and `concurrency` explicitly.
-- Prefer bounded retry followed by DLQ; do not create infinite requeue loops.
+- Prefer bounded retry followed by DLQ; do not create infinite requeue loops. For safe opt-in behavior without changing 1.x defaults, use `profile: "strict"` with a configured `deadLetter`.
 - Use `publisherConfirms: true` when losing a message is unacceptable.
 - Explain that confirms mean broker acceptance, not consumer success.
 - Explain that RabbitMQ delivery is at-least-once and handlers should be idempotent.

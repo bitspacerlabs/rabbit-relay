@@ -8,10 +8,20 @@ This project follows semantic versioning.
 
 ## [Unreleased]
 
+All changes below are **compatible / additive** for 1.x. No existing default, public type, or API is changed or removed.
+
+### Added
+
+- **Version-aware schema registry (P0.2):** register schemas by `(eventName, version)` with `registerEventSchema(eventName, version, schema)`, `.schema(schema)`, and `getEventSchema(eventName, version?)`. Consumers validate against the exact `(name, v)` pair; unknown versions never fall back, and ambiguous name-only lookups return `undefined` unless a legacy schema is registered.
+- **Dedupe lifecycle API (P0.3):** optional `claim(event)`, `commit(event)`, and `release(event)` on `Dedupe`, with `makeMemoryDedupe` tracking in-flight and completed messages. Failed handler/schema/unmatched deliveries release their claim; only successful matched handlers commit. Legacy `checkAndRemember` adapters continue to work.
+- **Unmatched message policy (P0.4):** `unmatchedMessage?: "ack" | "requeue" | "dead-letter" | callback` on `ConsumeOptions`. Default remains `"ack"` for compatibility; explicit dead-lettering emits `message.dead-lettered` with reason `"no handler matched"`. Explicit dead-letter paths also emit `message.dead-lettered` for schema validation errors.
+- **Opt-in strict profile and parse failure policy (P0.4, Experimental):** `profile: "strict"` expands to bounded retry (3 attempts, then dead-letter), dead-letter for parse failures, schema failures, and unmatched events, and fails fast if no dead-letter destination is configured. `parseFailure?: "ack" | "requeue" | "dead-letter" | callback` handles malformed JSON independently from `onError`. Individual options override the profile; all 1.x defaults are unchanged.
+
 ### Documentation
 
 - Added a short [release policy](docs/maintenance/release-policy.md) and [deprecation policy](docs/maintenance/deprecations.md), including the deprecation register and decision-record template.
 - Linked the policies from README, `llms.txt`, and the documentation site.
+- Added a [failure decision table](docs/guide/failure-decision-table.md) covering legacy defaults, the strict profile, `parseFailure`, dead-letter prerequisites, and at-least-once/idempotency guarantees.
 
 ## [1.6.0] - 2026-08-27
 
