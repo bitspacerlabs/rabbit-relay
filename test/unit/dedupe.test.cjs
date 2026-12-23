@@ -130,3 +130,38 @@ test("makeMemoryDedupe with keyOf returning undefined treats as new", () => {
   });
   assert.equal(dedupe.checkAndRemember("anything"), true);
 });
+
+test("makeMemoryDedupe lifecycle: release allows retry, commit suppresses duplicate", async () => {
+  const dedupe = makeMemoryDedupe({ ttlMs: 60_000 });
+  const event = { id: "evt-retry" };
+
+  assert.equal(await dedupe.claim(event), "acquired");
+  await dedupe.release(event);
+  assert.equal(await dedupe.claim(event), "acquired");
+  await dedupe.commit(event);
+  assert.equal(await dedupe.claim(event), "duplicate");
+});
+
+test("makeMemoryDedupe lifecycle: inflight duplicate waits for commit", async () => {
+  const dedupe = makeMemoryDedupe({ ttlMs: 60_000 });
+  const event = { id: "evt-inflight" };
+
+  assert.equal(await dedupe.claim(event), "acquired");
+  const second = dedupe.claim(event);
+  let resolved = false;
+  void second.then(() => { resolved = true; });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(resolved, false);
+  await dedupe.commit(event);
+  assert.equal(await second, "duplicate");
+});
+
+test("makeMemoryDedupe lifecycle: inflight duplicate can acquire after release", async () => {
+  const dedupe = makeMemoryDedupe({ ttlMs: 60_000 });
+  const event = { id: "evt-release" };
+
+  assert.equal(await dedupe.claim(event), "acquired");
+  const second = dedupe.claim(event);
+  await dedupe.release(event);
+  assert.equal(await second, "acquired");
+});

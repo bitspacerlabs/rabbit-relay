@@ -2168,7 +2168,7 @@ test("consumer handles non-JSON message body without crashing", { timeout: timeo
   }
 });
 
-test("consumer acks message when no handler matches event name", { timeout: timeoutMs }, async () => {
+test("consumer acks message when no handler matches event name (default unmatchedMessage=ack)", { timeout: timeoutMs }, async () => {
   const id = unique("no-handler");
   const eventName = `${id}.event`;
   const otherEvent = `${id}.other`;
@@ -2216,6 +2216,48 @@ test("consumer acks message when no handler matches event name", { timeout: time
     // Consumer should still be working
     await relay.produce(makeEvent({ v: 1 }));
     await waitFor(() => received.length === 1, "subsequent event not processed");
+  } finally {
+    await broker.close();
+  }
+});
+
+test("unmatchedMessage dead-letter routes unknown events to DLQ (explicit opt-in)", { timeout: timeoutMs }, async () => {
+  const id = unique("unmatched-dlq");
+  const eventName = `${id}.known`;
+  const otherEvent = `${id}.unknown`;
+  const makeKnown = event(eventName, "v1").of();
+  const makeUnknown = event(otherEvent, "v1").of();
+  const broker = new RabbitMQBroker(`${id}.broker`);
+  const received = [];
+
+  try {
+    const relay = await broker
+      .queue(`${id}.q`)
+      .exchange(`${id}.ex`, {
+        exchangeType: "topic",
+        routingKey: `${id}.*`,
+        publisherConfirms: true,
+        deadLetter: {
+          exchange: `${id}.dlx`,
+          queue: `${id}.dlq`,
+          routingKey: `${id}.dead`,
+          autoDeclare: true,
+        },
+      });
+
+    relay.handle(eventName, async (_dt, ev) => { received.push(ev.data.v); });
+    await relay.consume({ prefetch: 1, concurrency: 1, unmatchedMessage: "dead-letter" });
+
+    await relay.produce(makeUnknown({ v: 99 }));
+    await waitFor(
+      () => broker.withChannel(async (ch) => (await ch.checkQueue(`${id}.dlq`)).messageCount === 1),
+      "unmatched message did not reach DLQ"
+    );
+
+    // consumer still works
+    await relay.produce(makeKnown({ v: 1 }));
+    await waitFor(() => received.length === 1, "known event not processed after unmatched");
+    assert.deepEqual(received, [1]);
   } finally {
     await broker.close();
   }

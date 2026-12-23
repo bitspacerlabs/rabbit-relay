@@ -264,6 +264,57 @@ test("getEventSchema returns undefined for unknown event", () => {
   assert.equal(retrieved, undefined);
 });
 
+test("versioned schemas for same event name do not overwrite each other", () => {
+  const v1 = event("schema.versioned", "v1").schema({
+    parse(input) {
+      if (!input || typeof input !== "object" || typeof input.v !== "string") {
+        throw new Error("v1 expects string v");
+      }
+      return { v: input.v };
+    },
+  });
+  const v2 = event("schema.versioned", "v2").schema({
+    parse(input) {
+      if (!input || typeof input !== "object" || typeof input.v !== "number") {
+        throw new Error("v2 expects number v");
+      }
+      return { v: input.v };
+    },
+  });
+
+  const s1 = getEventSchema("schema.versioned", "v1");
+  const s2 = getEventSchema("schema.versioned", "v2");
+  assert.ok(s1, "v1 schema should be registered");
+  assert.ok(s2, "v2 schema should be registered");
+  assert.notEqual(s1, s2);
+  assert.deepEqual(s1.parse({ v: "ok" }), { v: "ok" });
+  assert.deepEqual(s2.parse({ v: 2 }), { v: 2 });
+  assert.throws(() => s1.parse({ v: 2 }), /v1 expects string/);
+  assert.throws(() => s2.parse({ v: "ok" }), /v2 expects number/);
+
+  // factories still produce correct envelopes
+  assert.equal(v1({ v: "a" }).v, "v1");
+  assert.equal(v2({ v: 1 }).v, "v2");
+});
+
+test("legacy name-only schema registration remains compatible", () => {
+  const schema = { parse(input) { return { ok: true, input }; } };
+  registerEventSchema("schema.legacy.only", schema);
+  assert.equal(getEventSchema("schema.legacy.only"), schema);
+  // legacy registration applies when no version-specific schema exists
+  assert.equal(getEventSchema("schema.legacy.only", "v1"), schema);
+});
+
+test("unknown version does not fall back to a different version schema", () => {
+  event("schema.versioned.strict", "v1").schema({ parse(input) { return { n: Number(input.n) }; } });
+  event("schema.versioned.strict", "v2").schema({ parse(input) { return { n: String(input.n) }; } });
+
+  assert.equal(getEventSchema("schema.versioned.strict", "v3"), undefined);
+  // ambiguous name-only lookup when multiple versions exist and no legacy schema
+  assert.equal(getEventSchema("schema.versioned.strict"), undefined);
+});
+
+
 test("augmentEvents propagates error when broker.produce rejects", async () => {
   const makeEvent = event("augment.error", "v1").of();
   const broker = {

@@ -123,30 +123,104 @@ export function traceFrom(
   };
 }
 
-const schemaRegistry = new Map<string, EventPayloadSchema>();
+type SchemaRegistryEntry = {
+  legacy?: EventPayloadSchema;
+  byVersion: Map<string, EventPayloadSchema>;
+};
+
+const schemaRegistry = new Map<string, SchemaRegistryEntry>();
+
+function getSchemaEntry(eventName: string): SchemaRegistryEntry {
+  let entry = schemaRegistry.get(eventName);
+  if (!entry) {
+    entry = { byVersion: new Map<string, EventPayloadSchema>() };
+    schemaRegistry.set(eventName, entry);
+  }
+  return entry;
+}
+
+function isEventPayloadSchema(value: unknown): value is EventPayloadSchema {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "parse" in value &&
+    typeof (value as { parse?: unknown }).parse === "function"
+  );
+}
 
 /**
  * Register a payload schema for an event name.
  *
  * Called automatically by `.schema()` on an event factory.
  * Schemas are used at consume time to validate incoming payloads.
+ *
+ * Legacy signature: registerEventSchema(eventName, schema)
+ * Versioned signature: registerEventSchema(eventName, version, schema)
  */
 export function registerEventSchema(
   eventName: string,
   schema: EventPayloadSchema
+): void;
+export function registerEventSchema(
+  eventName: string,
+  version: string,
+  schema: EventPayloadSchema
+): void;
+export function registerEventSchema(
+  eventName: string,
+  versionOrSchema: string | EventPayloadSchema,
+  maybeSchema?: EventPayloadSchema
 ): void {
-  schemaRegistry.set(eventName, schema);
+  const entry = getSchemaEntry(eventName);
+
+  // Legacy signature: (eventName, schema)
+  if (isEventPayloadSchema(versionOrSchema) && maybeSchema === undefined) {
+    entry.legacy = versionOrSchema;
+    return;
+  }
+
+  // Versioned signature: (eventName, version, schema)
+  if (typeof versionOrSchema === "string" && isEventPayloadSchema(maybeSchema)) {
+    entry.byVersion.set(versionOrSchema, maybeSchema);
+    return;
+  }
+
+  throw new Error(
+    "[rabbit-relay] registerEventSchema expects (eventName, schema) or (eventName, version, schema)"
+  );
 }
 
 /**
  * Look up a registered schema by event name.
  *
- * Returns `undefined` if no schema was registered for this event.
+ * Returns `undefined` if no schema was registered for this event identity.
+ *
+ * When a version is provided, an exact (name, version) match is returned.
+ * If no version-specific schema exists, the legacy name-only schema is used
+ * for backward compatibility. Version-specific schemas never fall back to a
+ * different version's schema.
  */
 export function getEventSchema(
-  eventName: string
+  eventName: string,
+  version?: string
 ): EventPayloadSchema | undefined {
-  return schemaRegistry.get(eventName);
+  const entry = schemaRegistry.get(eventName);
+  if (!entry) return undefined;
+
+  if (version != null) {
+    const versioned = entry.byVersion.get(version);
+    if (versioned) return versioned;
+    // If a version was requested, never fall back to a different version.
+    // Fall back only to an explicitly registered legacy name-only schema.
+    return entry.legacy;
+  }
+
+  if (entry.legacy) return entry.legacy;
+  if (entry.byVersion.size === 1) {
+    return entry.byVersion.values().next().value;
+  }
+  // Ambiguous: multiple versioned schemas exist and no version was requested.
+  return undefined;
 }
 
 export function event(name: string, v: string = "1.0.0") {
@@ -168,7 +242,7 @@ export function event(name: string, v: string = "1.0.0") {
     schema: <S extends EventPayloadSchema>(
       s: S
     ): EnvelopeFactory<SchemaOutput<S>> => {
-      registerEventSchema(name, s);
+      registerEventSchema(name, v, s);
 
       const factory: EnvelopeFactory<SchemaOutput<S>> = (
         data: SchemaOutput<S>,
@@ -209,7 +283,7 @@ export function eventWithReply(name: string, v: string = "1.0.0") {
     schema: <S extends EventPayloadSchema>(
       s: S
     ): EnvelopeFactory<SchemaOutput<S>> => {
-      registerEventSchema(name, s);
+      registerEventSchema(name, v, s);
 
       const factory: EnvelopeFactory<SchemaOutput<S>> = (
         data: SchemaOutput<S>,

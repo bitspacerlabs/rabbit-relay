@@ -260,6 +260,20 @@ export type InvalidMessagePolicy =
   | "ack"
   | ((ctx: InvalidMessageContext) => Promise<void>);
 
+export interface UnmatchedMessageContext {
+  id: string | number;
+  event: EventEnvelope;
+  queue: string;
+  ack(): Promise<void>;
+  nack(requeue: boolean): Promise<void>;
+}
+
+export type UnmatchedMessagePolicy =
+  | "ack"
+  | "requeue"
+  | "dead-letter"
+  | ((ctx: UnmatchedMessageContext) => Promise<void>);
+
 export interface ConsumeOptions {
   /** Max unacked messages this consumer can hold. Also default concurrency. */
   prefetch?: number;
@@ -282,6 +296,13 @@ export interface ConsumeOptions {
    * Default: same as `onError`, or `"dead-letter"` if neither is set.
    */
   invalidMessage?: InvalidMessagePolicy;
+
+  /**
+   * What to do when no handler matches the event name.
+   *
+   * Default: "ack" (backward-compatible). Set explicitly for strict handling.
+   */
+  unmatchedMessage?: UnmatchedMessagePolicy;
 
   /**
    * Optional consumer-side de-duplication.

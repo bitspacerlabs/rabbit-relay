@@ -78,6 +78,7 @@ export function createConsumer(params: {
 
   let dedupe: Dedupe | undefined;
   let invalidMessagePolicy: InvalidMessagePolicy | undefined;
+  let unmatchedMessagePolicy: "ack" | "requeue" | "dead-letter" | ((ctx: any) => Promise<void>) | undefined;
 
   const pendingMessages: ConsumeMessage[] = [];
   let activeHandlers = 0;
@@ -113,6 +114,55 @@ export function createConsumer(params: {
       "checkAndRemember" in value &&
       typeof (value as Dedupe).checkAndRemember === "function"
     );
+  }
+
+  function getDedupeKey(event: EventEnvelope): string | undefined {
+    const anyEvent = event as any;
+    const key =
+      event?.id ??
+      anyEvent?.meta?.id ??
+      anyEvent?.meta?.headers?.messageId ??
+      anyEvent?.meta?.corrId;
+    return typeof key === "string" && key.length > 0 ? key : undefined;
+  }
+
+  async function acquireDedupe(
+    event: EventEnvelope
+  ): Promise<
+    | { acquired: true; tracked: boolean }
+    | { acquired: false; tracked: boolean }
+  > {
+    if (!dedupe) return { acquired: true, tracked: false };
+
+    // Preferred lifecycle API: do not mark as "done" until success.
+    if (typeof (dedupe as any).claim === "function") {
+      const result = await (dedupe as any).claim(event);
+      if (result === "duplicate") return { acquired: false, tracked: true };
+      // acquired: claim() is authoritative; finalize unconditionally because
+      // dedupe may use a custom keyOf different from our local key extraction.
+      return { acquired: true, tracked: true };
+    }
+
+    // Legacy adapters (checkAndRemember only): preserve old behavior.
+    if (!dedupe.checkAndRemember(event)) {
+      return { acquired: false, tracked: true };
+    }
+    // Legacy path marked immediately; there is no commit/release lifecycle.
+    return { acquired: true, tracked: false };
+  }
+
+  async function commitDedupe(tracked: boolean, event: EventEnvelope): Promise<void> {
+    if (!dedupe || !tracked) return;
+    if (typeof (dedupe as any).commit === "function") {
+      await (dedupe as any).commit(event);
+    }
+  }
+
+  async function releaseDedupe(tracked: boolean, event: EventEnvelope): Promise<void> {
+    if (!dedupe || !tracked) return;
+    if (typeof (dedupe as any).release === "function") {
+      await (dedupe as any).release(event);
+    }
   }
 
   function resolveDedupe(opts?: ConsumeOptions): Dedupe | undefined {
@@ -458,6 +508,58 @@ export function createConsumer(params: {
     }
 
     if (policy === "dead-letter") {
+      emitLifecycle("message.dead-lettered", {
+        peerName,
+        queue: queueName,
+        exchange: msg.fields.exchange,
+        routingKey: msg.fields.routingKey,
+        eventName: payload?.name ?? "unknown",
+        reason: error,
+      }).catch(() => {});
+      ch.nack(msg, false, false);
+      return;
+    }
+
+    ch.ack(msg);
+  }
+
+  async function applyUnmatchedMessagePolicy(
+    ch: Channel,
+    msg: ConsumeMessage,
+    payload: EventEnvelope
+  ): Promise<void> {
+    const policy = unmatchedMessagePolicy ?? "ack"; // backward-compatible default
+
+    if (typeof policy === "function") {
+      const ctx = {
+        id: msg.fields.deliveryTag,
+        event: payload,
+        queue: queueName,
+        ack: async () => {
+          try { ch.ack(msg); } catch { /* channel may be closed */ }
+        },
+        nack: async (requeue: boolean) => {
+          try { ch.nack(msg, false, requeue); } catch { /* channel may be closed */ }
+        },
+      };
+      await policy(ctx);
+      return;
+    }
+
+    if (policy === "requeue") {
+      ch.nack(msg, false, true);
+      return;
+    }
+
+    if (policy === "dead-letter") {
+      emitLifecycle("message.dead-lettered", {
+        peerName,
+        queue: queueName,
+        exchange: msg.fields.exchange,
+        routingKey: msg.fields.routingKey,
+        eventName: payload?.name ?? "unknown",
+        reason: "no handler matched",
+      }).catch(() => {});
       ch.nack(msg, false, false);
       return;
     }
@@ -602,17 +704,26 @@ export function createConsumer(params: {
       return;
     }
 
-    if (dedupe && !dedupe.checkAndRemember(payload)) {
+    let dedupeTracked = false;
+    if (dedupe) {
       try {
-        ch.ack(msg);
+        const claim = await acquireDedupe(payload);
+        if (!claim.acquired) {
+          try {
+            ch.ack(msg);
+          } catch (e) {
+            console.error(`[peer=${peerName}, queue=${queueName}] Ack duplicate failed:`, e);
+          }
+          return;
+        }
+        dedupeTracked = claim.tracked;
       } catch (e) {
-        console.error(`[peer=${peerName}, queue=${queueName}] Ack duplicate failed:`, e);
+        console.error(`[peer=${peerName}, queue=${queueName}] Dedupe claim failed:`, e);
+        // Fail open for availability; delivery remains at-least-once.
       }
-
-      return;
     }
 
-    const schema = getEventSchema(payload.name);
+    const schema = getEventSchema(payload.name, payload.v);
 
     if (schema) {
       try {
@@ -631,6 +742,9 @@ export function createConsumer(params: {
           await applyInvalidMessagePolicy(ch, msg, payload, validationError);
         } catch (e) {
           console.error(`[peer=${peerName}, queue=${queueName}] Invalid message policy failed:`, e);
+        } finally {
+          // Validation failure is not successful processing.
+          await releaseDedupe(dedupeTracked, payload).catch(() => {});
         }
 
         return;
@@ -643,14 +757,24 @@ export function createConsumer(params: {
     if (!handler) {
       console.warn(
         `[peer=${peerName}, queue=${queueName}] No handler registered for event "${payload.name}". ` +
-          `Message will be acknowledged but not processed. ` +
-          `Register a handler with .handle("${payload.name}", ...) or use .handle("*", ...) for a catch-all.`
+          `Configure unmatchedMessage (default: "ack", backward-compatible) or register .handle("${payload.name}", ...) / .handle("*", ...).`
       );
       await emitLifecycle("handler.not-found", {
         peerName,
         queue: queueName,
         eventName: payload.name,
       });
+
+      await maybeReplyToRpc(ch, msg, null, true, false);
+
+      try {
+        await applyUnmatchedMessagePolicy(ch, msg, payload);
+      } catch (e) {
+        console.error(`[peer=${peerName}, queue=${queueName}] Unmatched message policy failed:`, e);
+      } finally {
+        await releaseDedupe(dedupeTracked, payload).catch(() => {});
+      }
+      return;
     }
 
     const handlerStart = Date.now();
@@ -700,14 +824,34 @@ export function createConsumer(params: {
     // The retried message preserves replyTo/correlationId and may eventually reply.
     await maybeReplyToRpc(ch, msg, result, errored, shouldRetry);
 
+    let finalOk = false;
     try {
       if (errored) {
         await handleFailure(ch, msg, errorValue, payload);
+        // handleFailure acks/nacks according to policy; errors are thrown only
+        // for unexpected channel failures (caught below). We treat handler error
+        // as not successfully processed for dedupe purposes.
+        finalOk = false;
       } else {
         ch.ack(msg);
+        finalOk = true;
       }
     } catch (e) {
       console.error(`[peer=${peerName}, queue=${queueName}] Ack/Nack failed after handler:`, e);
+      finalOk = false;
+    } finally {
+      if (dedupeTracked) {
+        try {
+          // Never record successful processing for unmatched handlers.
+          if (finalOk && handler) {
+            await commitDedupe(dedupeTracked, payload);
+          } else {
+            await releaseDedupe(dedupeTracked, payload);
+          }
+        } catch (e) {
+          console.error(`[peer=${peerName}, queue=${queueName}] Dedupe finalize failed:`, e);
+        }
+      }
     }
   };
 
@@ -814,6 +958,7 @@ export function createConsumer(params: {
 
     dedupe = resolveDedupe(opts);
     invalidMessagePolicy = opts?.invalidMessage;
+    unmatchedMessagePolicy = opts?.unmatchedMessage;
 
     stopping = false;
 
