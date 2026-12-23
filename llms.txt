@@ -32,6 +32,11 @@ Package: `@bitspacerlabs/rabbit-relay`
 - [OpenTelemetry](https://bitspacerlabs.github.io/rabbit-relay/docs/opentelemetry)
 - [CLI reference](https://bitspacerlabs.github.io/rabbit-relay/docs/cli-reference): Topology plan, validate, diff, and DLQ redrive commands
 
+## Maintenance
+
+- [Release policy](https://bitspacerlabs.github.io/rabbit-relay/docs/release-policy): Semver rules, supported versions, and release checklist
+- [Deprecation policy](https://bitspacerlabs.github.io/rabbit-relay/docs/deprecations): Experimental, stable, deprecated, and removed stages
+
 ## Critical generation rules
 
 - Import named APIs from `@bitspacerlabs/rabbit-relay`.

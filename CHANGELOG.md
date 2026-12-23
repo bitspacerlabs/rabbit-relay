@@ -8,6 +8,11 @@ This project follows semantic versioning.
 
 ## [Unreleased]
 
+### Documentation
+
+- Added a short [release policy](docs/maintenance/release-policy.md) and [deprecation policy](docs/maintenance/deprecations.md), including the deprecation register and decision-record template.
+- Linked the policies from README, `llms.txt`, and the documentation site.
+
 ## [1.6.0] - 2026-08-27
 
 ### Documentation

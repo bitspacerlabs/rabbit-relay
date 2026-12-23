@@ -45,6 +45,10 @@
     "ai",
     "ai-skills",
 
+    "---Maintenance---",
+    "release-policy",
+    "deprecations",
+
     "---Reference---",
     "api",
     "cli-reference",

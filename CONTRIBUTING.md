@@ -116,6 +116,7 @@ Breaking changes require:
 - Clear justification  
 - Migration guidance  
 - Explicit mention in PR title and description  
+- Maintainer approval and a major version, following the [release policy](docs/maintenance/release-policy.md) and [deprecation policy](docs/maintenance/deprecations.md)
 
 ---
 

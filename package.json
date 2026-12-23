@@ -19,6 +19,7 @@
     "llms.txt",
     "docs/ai",
     "docs/api",
+    "docs/maintenance",
     "docs/guide/quickstart.md",
     "docs/guide/configuration.md"
   ],

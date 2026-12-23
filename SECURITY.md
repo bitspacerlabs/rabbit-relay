@@ -7,7 +7,7 @@
 | 1.x | Yes |
 | < 1.0 | No |
 
-Security fixes are released on the latest 1.x version.
+Security fixes are released on the latest 1.x version. See the [release policy](docs/maintenance/release-policy.md) for supported-version details.
 
 ## Reporting a vulnerability
 

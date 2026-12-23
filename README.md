@@ -137,7 +137,7 @@ Includes skills for core API patterns, typed events, retries/DLQ, topology, RPC,
 
 Rabbit Relay is **stable** on the 1.x line and follows semantic versioning. The repository includes unit tests, live RabbitMQ integration tests, and packed-package ESM, CommonJS, and TypeScript smoke tests.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for release history.
+See [`CHANGELOG.md`](CHANGELOG.md) for release history, the [release policy](docs/maintenance/release-policy.md) for version rules, and the [deprecation policy](docs/maintenance/deprecations.md) for compatibility commitments.
 
 ## Contributing
 

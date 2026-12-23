@@ -516,6 +516,12 @@ closing one broker does not close another.
 
 ---
 
+## Compatibility
+
+Treat existing 1.x defaults as stable. Propose new behavior as an opt-in option, not a changed default. Use `@deprecated` and migration notes for removals. See the [release policy](https://bitspacerlabs.github.io/rabbit-relay/docs/release-policy) and [deprecation policy](https://bitspacerlabs.github.io/rabbit-relay/docs/deprecations).
+
+---
+
 ## Avoid generating
 
 Avoid these patterns unless the user explicitly asks:
